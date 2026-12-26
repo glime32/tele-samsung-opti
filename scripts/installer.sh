@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Installe les paquets .wgt optimisés sur une télé Samsung via aerotizen.
+# Installe les 7 paquets .wgt optimisés sur une télé Samsung via aerotizen.
 # Usage : ./scripts/installer.sh --tv 192.168.1.X [--dossier construit] [--aero aerotizen]
 set -euo pipefail
 
@@ -27,16 +27,16 @@ fi
 
 install_if_present() {
   local file="$1"
-  local mode="${2:-public}"
+  local pref="${2:-public}"
   if [[ ! -f "$file" ]]; then
     echo "Ignoré (absent) : $file"
     return 0
   fi
-  echo "==> Installation : $(basename "$file") ($mode)"
-  if [[ "$mode" == "partner" ]]; then
-    "$AERO" --tv "$TV" install "$file" --partner
+  echo "==> Installation : $(basename "$file") ($pref)"
+  if [[ "$pref" == "partner" ]]; then
+    "$AERO" --tv "$TV" install "$file" --partner || "$AERO" --tv "$TV" install "$file"
   else
-    "$AERO" --tv "$TV" install "$file"
+    "$AERO" --tv "$TV" install "$file" || "$AERO" --tv "$TV" install "$file" --partner
   fi
 }
 
@@ -44,9 +44,9 @@ install_if_present() {
 
 install_if_present "$DIR/aerotizen-launcher-3.9.0-tnt4-opti.wgt" public
 install_if_present "$DIR/TizenTubeCobalt-black-lan-opti.wgt" partner
-install_if_present "$DIR/StremCompat-v4.9.3-Samsung-opti.wgt" partner
-install_if_present "$DIR/Moonlight-v2.0.0-anime-remote-opti.wgt" partner
-install_if_present "$DIR/tizen-toolbox-0ram-opti.wgt" partner
+install_if_present "$DIR/StremCompat-v4.9.3-Samsung-opti.wgt" public
+install_if_present "$DIR/Moonlight-v2.0.0-anime-remote-opti.wgt" public
+install_if_present "$DIR/tizen-toolbox-0ram-opti.wgt" public
 install_if_present "$DIR/tizen-homebrew-0ram-opti.wgt" public
 install_if_present "$DIR/Twellie-twitch-opti.wgt" public
 
