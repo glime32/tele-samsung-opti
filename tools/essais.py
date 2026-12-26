@@ -19,8 +19,21 @@ ROOT = Path(__file__).resolve().parent.parent
 def test_scripts_syntax() -> None:
     for rel in ("scripts/tizentube-proxy.js", "scripts/aerotizen-diag-stub.js"):
         subprocess.run(["node", "--check", str(ROOT / rel)], check=True)
+    # Vérifie que le stub AeroStartup déclenche bien afterLoad() (requis pour démarrer inputs/TNT et homewatch)
+    stub_test = (
+        f"const fs = require('fs'), vm = require('vm');"
+        f"let onLoad = null, called = 0;"
+        f"const ctx = {{ document: {{ readyState: 'loading' }}, window: null, setTimeout }};"
+        f"ctx.window = {{ addEventListener: (ev, fn) => {{ if (ev === 'load') onLoad = fn; }}, setTimeout }};"
+        f"vm.runInNewContext(fs.readFileSync({json.dumps(str(ROOT / 'scripts/aerotizen-diag-stub.js'))}, 'utf8'), ctx);"
+        f"if (typeof ctx.window.AeroStartup.afterLoad !== 'function' || typeof ctx.window.AeroStartup.captureLaunch !== 'function') process.exit(2);"
+        f"ctx.window.AeroStartup.afterLoad(() => {{ called++; }});"
+        f"onLoad();"
+        f"setTimeout(() => {{ process.exit(called === 1 ? 0 : 3); }}, 50);"
+    )
+    subprocess.run(["node", "-e", stub_test], check=True)
     subprocess.run(["bash", "-n", str(ROOT / "scripts/installer.sh")], check=True)
-    print("OK syntaxe scripts JS et shell")
+    print("OK syntaxe scripts JS, stub AeroStartup.afterLoad et shell")
 
 
 def test_tizentube_proxy_live(userscript_buf: bytes | None = None) -> None:

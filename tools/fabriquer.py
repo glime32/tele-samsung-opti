@@ -409,6 +409,13 @@ def patch_aerotizen(src: Path, dst: Path) -> None:
                     "e.setTimeout(()=>m(()=>{}),0);return{commands:{resume:p,suspendForExternal:_,prepareAppLaunch(",
                     "AeroTizen prewarm native cache",
                 )
+                # Retirer le grand bandeau « Bonjour. / Bonsoir. » en mode Cinéma pour garder les applis et la TNT à l'écran
+                js = require_replace(
+                    js,
+                    "children:[F(lc,{env:t}),a.map(o)]",
+                    "children:a.map(o)",
+                    "AeroTizen remove greeting banner",
+                )
                 check_js(js, "AeroTizen/js/launcher-ui.js")
                 data = js.encode("utf-8")
 
