@@ -61,6 +61,7 @@ def test_tizentube_proxy_live(userscript_buf: bytes | None = None) -> None:
         runner = td_path / "runner.js"
         runner.write_text(
             f"""
+process.env.TT_TEST_MODE = '1';
 process.env.TT_SHARE_DIR = {json.dumps(str(share))};
 process.env.TT_PROXY_PORT = '18109';
 process.env.TT_PROXY_HOST = '127.0.0.1';
@@ -69,6 +70,9 @@ const net = require('net');
 const tls = require('tls');
 const mod = require({json.dumps(str(proxy_dst))});
 
+assert.strictEqual(typeof mod.onStart, 'function');
+assert.strictEqual(typeof mod.onRequest, 'function');
+assert.strictEqual(typeof mod.onStop, 'function');
 assert.strictEqual(mod.canUseFastPath(), true);
 assert.strictEqual(mod.isBlockedAdHost('googleads.g.doubleclick.net'), true);
 assert.strictEqual(mod.isBlockedAdHost('adservice.google.fr'), true);
@@ -111,7 +115,32 @@ setTimeout(() => process.exit(1), 5000);
         res = subprocess.run(["node", str(runner)], capture_output=True, text=True)
         if res.returncode != 0:
             raise RuntimeError(f"Échec test proxy : {res.stderr or res.stdout}")
-    print("OK test proxy TizenTube (TLS/MITM + /__tt_userscript.js RAM + coupure pub 0 ms)")
+        # Vérifie aussi le démarrage automatique via require() sans TT_TEST_MODE (comportement Tizen 9)
+        tizen_boot = td_path / "tizen_boot.js"
+        tizen_boot.write_text(
+            f"""
+delete process.env.TT_TEST_MODE;
+process.env.TT_SHARE_DIR = {json.dumps(str(share))};
+process.env.TT_PROXY_PORT = '18113';
+process.env.TT_PROXY_HOST = '127.0.0.1';
+const net = require('net');
+const mod = require({json.dumps(str(proxy_dst))});
+if (typeof mod.onStart !== 'function') process.exit(2);
+setTimeout(() => {{
+  const s = net.connect(18113, '127.0.0.1', () => {{
+    s.write('CONNECT doubleclick.net:443 HTTP/1.1\\r\\nHost: doubleclick.net:443\\r\\n\\r\\n');
+  }});
+  s.on('close', () => process.exit(0));
+  s.on('error', () => process.exit(3));
+}}, 150);
+setTimeout(() => process.exit(1), 4000);
+""",
+            encoding="utf-8",
+        )
+        res2 = subprocess.run(["node", str(tizen_boot)], capture_output=True, text=True)
+        if res2.returncode != 0:
+            raise RuntimeError(f"Échec démarrage auto require() Tizen : {res2.stderr or res2.stdout}")
+    print("OK test proxy TizenTube (TLS/MITM + /__tt_userscript.js RAM + coupure pub 0 ms + boot Tizen require)")
 
 
 def test_abandons(app: str, fichier: Path) -> None:
