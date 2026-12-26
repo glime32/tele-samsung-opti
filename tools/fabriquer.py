@@ -337,6 +337,34 @@ def patch_aerotizen(src: Path, dst: Path) -> None:
             elif name == "js/launcher-ui.js":
                 js = data.decode("utf-8")
                 js = strip_aerotizen_locales(js)
+                # Backport commit #481 : cacher getAppMetaData et ignorer les paquets cachés (1111 ms -> 3 ms)
+                old_cw = (
+                    "Lf=({catalog:e,runtime:t,createRequest:n,now:r})=>{let i=new Map,a=0,o=!1,"
+                    "s=()=>{let e=[...i];i.clear(),e.forEach(([e,t])=>{t();try{e.abort()}catch(e){}})};"
+                    "return{discover(n){if(o)return[];let r=Object.create(null);n.forEach(e=>{"
+                    "let n=e.packageId||e.id,i=r[n]||(r[n]={apps:[],supported:!1});i.apps.push(e);"
+                    "try{var a,o;let n=(a=t.tizen)==null||(a=a.application)==null||(o=a.getAppMetaData)==null?void 0:o.call(a,e.id);"
+                    "Array.isArray(n)&&(i.supported=i.supported||n.some(Ff))}catch(e){}});"
+                )
+                new_cw = (
+                    "Lf=({catalog:e,runtime:t,createRequest:n,now:r})=>{let i=new Map,__cwC=new Map,a=0,o=!1,"
+                    "s=()=>{let e=[...i];i.clear(),e.forEach(([e,t])=>{t();try{e.abort()}catch(e){}})};"
+                    "return{discover(n){if(o)return[];let r=Object.create(null),__vis=new Set;"
+                    "n.forEach(e=>{let p=e.packageId||e.id,g=r[p]||(r[p]={apps:[],supported:!1});g.apps.push(e);"
+                    "if(e.show!==!1&&e.name&&!t.config.HIDDEN_APPS.test(e.id))__vis.add(p);});"
+                    "__vis.forEach(p=>{let g=r[p];for(let e of g.apps){if(g.supported)break;"
+                    "if(__cwC.has(e.id)){if(__cwC.get(e.id))g.supported=!0;continue}"
+                    "try{var a,b;let m=(a=t.tizen)==null||(a=a.application)==null||(b=a.getAppMetaData)==null?void 0:b.call(a,e.id);"
+                    "if(Array.isArray(m)){let ok=m.some(Ff);__cwC.set(e.id,ok);if(ok)g.supported=!0}}catch(e){}}});"
+                )
+                js = require_replace(js, old_cw, new_cw, "AeroTizen #481 getAppMetaData cache")
+                # Backport PR #550 : ne notifier le slider Réglages que quand il gagne/perd le focus (68 ms -> 6 ms)
+                js = require_replace(
+                    js,
+                    "return yc({isActive:()=>t&&i.getSnapshot()===n,subscribe:i.subscribe,onCancel:o.reset,",
+                    "return yc({isActive:()=>t&&i.getSnapshot()===n,subscribe:l=>{let w=i.getSnapshot()===n;return i.subscribe(()=>{let c=i.getSnapshot()===n;c!==w&&(w=c,l())})},onCancel:o.reset,",
+                    "AeroTizen PR #550 slider subscribe",
+                )
                 # Backport PR #554 : poser transform directement sur .rows au lieu de --home-offset hérité
                 js = require_replace(
                     js,
@@ -438,12 +466,38 @@ def optimize_tizentube_userscript(us: str) -> str:
         "TizenTube tectonicConfig",
     )
 
+    # Retirer le console.log dans la boucle chaude JSON.parse et console.info à chaque touche télécommande
     us = require_replace(
         us,
         "if(null!=e&&null!==(t=e.playbackContext)&&void 0!==t&&t.contentPlaybackContext&&console.log(e.playbackContext.contentPlaybackContext),",
         "if(",
         "TizenTube JSON.parse console.log",
     )
+    us = require_replace(
+        us,
+        'if(console.info("Key event:",e.type,e.keyCode,e.keyCode,e.defaultPrevented),e.keyCode in Vo)',
+        'if(e.keyCode in Vo)',
+        "TizenTube keydown console.info",
+    )
+    # Backport PR #816 : les touches Volume/Muet ne réveillent pas l'écran en mode écran éteint
+    us = require_replace(
+        us,
+        "if(window.screenTurnedOffAt&&Date.now()-window.screenTurnedOffAt>1e3)",
+        "if(![173,174,175,447,448,449].includes(e.keyCode)&&window.screenTurnedOffAt&&Date.now()-window.screenTurnedOffAt>1e3)",
+        "TizenTube PR #816 volume keys",
+    )
+    # Backport PR #818 : correctif MediaSource.isTypeSupported pour formats 4K 60fps dans Cobalt
+    mse_patch = (
+        "(function(){try{if(!window.MediaSource||!MediaSource.isTypeSupported||window.__ttMsePatched)return;"
+        "window.__ttMsePatched=!0;var orig=MediaSource.isTypeSupported.bind(MediaSource),"
+        "lim={width:7680,height:4320,framerate:60,bitrate:2e8};"
+        "MediaSource.isTypeSupported=function(t){try{var s=String(t).split(';'),b=s[0];"
+        "for(var i=1;i<s.length;i++){var p=s[i].trim();if(p.toLowerCase().indexOf('codecs=')===0)b+='; '+p;"
+        "var kv=p.split('='),k=kv[0].toLowerCase(),v=parseFloat(kv[1]);"
+        "if(Object.prototype.hasOwnProperty.call(lim,k)&&!isNaN(v)&&v>lim[k])return!1}"
+        "return orig(b)}catch(e){return orig(t)}}}catch(e){}})();"
+    )
+    us = mse_patch + us
 
     old_filter = (
         "e.contents.tvBrowseRenderer.content.tvSurfaceContentRenderer.content.sectionListRenderer.contents="
@@ -582,6 +636,13 @@ def patch_tizentube(src: Path, dst: Path, userscript_path: Path | None, tv_ip: s
         """body = body.replace('</body>', `<script src="https://cdn.jsdelivr.net/npm/@foxreis/tizentube/dist/userScript.js?ver=${Date.now()}"></script></body>`);""",
         """body = body.replace('</body>', localUserScriptBuf ? '<script src="/__tt_userscript.js"></script></body>' : `<script src="https://cdn.jsdelivr.net/npm/@foxreis/tizentube/dist/userScript.js?ver=${Date.now()}"></script></body>`);""",
         "TizenTube legacy inject",
+    )
+    # Backport PR #808 dans legacy.js : restreindre le proxy à la télé elle-même
+    legacy = require_replace(
+        legacy,
+        "  proxyServer.listen(proxyPort, '0.0.0.0');",
+        "  proxyServer.on('connection', function (s) { var r = s.remoteAddress || '', l = s.localAddress || ''; if (r !== l && !/^127\\./.test(r) && r !== '::1' && r !== '::ffff:127.0.0.1') s.destroy(); });\n  proxyServer.listen(proxyPort, '0.0.0.0');",
+        "TizenTube legacy PR #808",
     )
     legacy_raw_before = len(legacy)
     legacy_stripped = strip_js_comments(legacy)

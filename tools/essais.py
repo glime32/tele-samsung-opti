@@ -150,12 +150,14 @@ def test_built_wgts(dossier: Path) -> None:
             if fname.startswith("aerotizen"):
                 js = z.read("js/launcher-ui.js").decode("utf-8")
                 assert "__atNC" in js and "Mm=6e4" in js and "translate3d(0,`+-c+`px,0)" in js
+                assert "__cwC" in js and "c!==w&&(w=c,l())" in js
                 assert "css/perf-boost.css" not in names
                 assert "fonts/googlesans/googlesans-arabic-1.woff2" not in names
                 test_all_js_in_zip(z, fname)
             elif fname.startswith("TizenTube"):
                 us = z.read("service/dist/userScript.js").decode("utf-8")
                 assert "enableAnimations=!1" in us and "__ttIsPromo" in us
+                assert "__ttMsePatched" in us and "447,448,449" in us
                 assert "tlh:{translation:" not in us
                 assert "service/package-lock.json" not in names
                 test_all_js_in_zip(z, fname)
