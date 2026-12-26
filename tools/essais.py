@@ -114,6 +114,11 @@ setTimeout(() => process.exit(1), 5000);
     print("OK test proxy TizenTube (TLS/MITM + /__tt_userscript.js RAM + coupure pub 0 ms)")
 
 
+def test_abandons(app: str, fichier: Path) -> None:
+    """Une réponse abandonnée par la télé doit rendre sa connexion."""
+    subprocess.run(["node", str(ROOT / f"tools/essai-abandons-{app}.js"), str(fichier)], check=True)
+
+
 def test_all_js_in_zip(z: zipfile.ZipFile, fname: str) -> None:
     """Vérifie la syntaxe de chaque fichier .js dans les paquets modifiés."""
     with tempfile.TemporaryDirectory() as td:
@@ -161,12 +166,18 @@ def test_built_wgts(dossier: Path) -> None:
                 assert "tlh:{translation:" not in us
                 assert "service/package-lock.json" not in names
                 test_all_js_in_zip(z, fname)
+                with tempfile.TemporaryDirectory() as td:
+                    for f in ("index.js", "legacy.js"):
+                        test_abandons("youtube", Path(z.extract(f"service/dist/{f}", td)))
             elif fname.startswith("StremCompat"):
                 assert 'background-support="disable"' in cfg
                 assert "service/lang/ru.json" not in names
                 px = z.read("service/server/proxy.js").decode("utf-8")
                 assert "PROXY_AGENTS" in px and "setNoDelay" in px
                 test_all_js_in_zip(z, fname)
+                with tempfile.TemporaryDirectory() as td:
+                    z.extractall(td, [n for n in names if n.startswith("service/")])
+                    test_abandons("films", Path(td) / "service/server/proxy.js")
             elif fname.startswith("Moonlight"):
                 assert 'on-boot="false" auto-restart="false"' in cfg
                 assert 'background-support="disable"' in cfg
@@ -200,6 +211,7 @@ def main() -> int:
         with zipfile.ZipFile(tt_wgt, "r") as z:
             us_buf = z.read("service/dist/userScript.js")
     test_tizentube_proxy_live(us_buf)
+    test_abandons("youtube", ROOT / "scripts/tizentube-proxy.js")
     test_built_wgts(args.dossier)
     return 0
 
