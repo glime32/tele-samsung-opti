@@ -47,6 +47,7 @@ install_if_present "$DIR/TizenTubeCobalt-black-lan-opti.wgt" partner
 install_if_present "$DIR/StremCompat-v4.9.3-Samsung-opti.wgt" partner
 install_if_present "$DIR/Moonlight-v2.0.0-anime-remote-opti.wgt" partner
 install_if_present "$DIR/tizen-toolbox-0ram-opti.wgt" partner
+install_if_present "$DIR/tizen-homebrew-0ram-opti.wgt" public
 install_if_present "$DIR/Twellie-twitch-opti.wgt" public
 
 "$AERO" --tv "$TV" home status || true

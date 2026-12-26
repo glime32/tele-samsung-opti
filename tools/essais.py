@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Vérifie les scripts locaux, le proxy TizenTube en TLS/MITM réel et les .wgt produits."""
+"""Vérifie les scripts locaux, le proxy TizenTube en TLS/MITM réel et les 7 .wgt produits."""
 
 from __future__ import annotations
 
@@ -114,6 +114,17 @@ setTimeout(() => process.exit(1), 5000);
     print("OK test proxy TizenTube (TLS/MITM + /__tt_userscript.js RAM + coupure pub 0 ms)")
 
 
+def test_all_js_in_zip(z: zipfile.ZipFile, fname: str) -> None:
+    """Vérifie la syntaxe de chaque fichier .js dans les paquets modifiés."""
+    with tempfile.TemporaryDirectory() as td:
+        for name in z.namelist():
+            if not name.endswith(".js"):
+                continue
+            p = Path(td) / Path(name).name
+            p.write_bytes(z.read(name))
+            subprocess.run(["node", "--check", str(p)], check=True)
+
+
 def test_built_wgts(dossier: Path) -> None:
     expected = [
         ("aerotizen-launcher-3.9.0-tnt4-opti.wgt", "DclHome001.Home"),
@@ -121,6 +132,7 @@ def test_built_wgts(dossier: Path) -> None:
         ("StremCompat-v4.9.3-Samsung-opti.wgt", "StrmCompat.App"),
         ("Moonlight-v2.0.0-anime-remote-opti.wgt", "MoonLightS.MoonlightWasm"),
         ("tizen-toolbox-0ram-opti.wgt", "TboxInst01.Installer"),
+        ("tizen-homebrew-0ram-opti.wgt", "GJBBYNLkgP.TizenHomebrew"),
         ("Twellie-twitch-opti.wgt", "Twellie001.Twellie"),
     ]
     checked = 0
@@ -137,27 +149,38 @@ def test_built_wgts(dossier: Path) -> None:
             assert app_id in cfg
             if fname.startswith("aerotizen"):
                 js = z.read("js/launcher-ui.js").decode("utf-8")
-                assert "__atNC" in js and "Mm=6e4" in js
+                assert "__atNC" in js and "Mm=6e4" in js and "translate3d(0,`+-c+`px,0)" in js
                 assert "css/perf-boost.css" not in names
+                assert "fonts/googlesans/googlesans-arabic-1.woff2" not in names
+                test_all_js_in_zip(z, fname)
             elif fname.startswith("TizenTube"):
                 us = z.read("service/dist/userScript.js").decode("utf-8")
                 assert "enableAnimations=!1" in us and "__ttIsPromo" in us
                 assert "tlh:{translation:" not in us
+                assert "service/package-lock.json" not in names
+                test_all_js_in_zip(z, fname)
             elif fname.startswith("StremCompat"):
                 assert 'background-support="disable"' in cfg
+                assert "service/lang/ru.json" not in names
                 px = z.read("service/server/proxy.js").decode("utf-8")
                 assert "PROXY_AGENTS" in px and "setNoDelay" in px
+                test_all_js_in_zip(z, fname)
             elif fname.startswith("Moonlight"):
                 assert 'on-boot="false" auto-restart="false"' in cfg
                 assert 'background-support="disable"' in cfg
             elif fname.startswith("tizen-toolbox"):
                 assert 'background-support="disable"' in cfg
+            elif fname.startswith("tizen-homebrew"):
+                assert "ui/dist/theme.wav" not in names
+                assert 'background-support="disable"' in cfg
             elif fname.startswith("Twellie"):
                 h = z.read("index.html").decode("utf-8")
                 assert h.count("channel-page-scene.js") == 1
                 assert "lang/de.js" not in names
+                assert "assets/icon/favicon.ico" not in names
                 pl = z.read("platform/player.js").decode("utf-8")
                 assert "PLAYER_BUFFER_FOR_PLAY" in pl
+                test_all_js_in_zip(z, fname)
         print(f"OK .wgt : {fname} ({p.stat().st_size:,} o)")
         checked += 1
     if checked == 0:

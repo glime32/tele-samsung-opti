@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Construit les paquets .wgt optimisés à partir des .wgt d'origine.
+"""Construit les 7 paquets .wgt optimisés à partir des .wgt d'origine.
 
 Chaque modification vérifie son ancre exacte et s'arrête en erreur si une
 nouvelle version en amont a changé la structure, au lieu de deviner.
@@ -32,6 +32,104 @@ def check_js(code: str, label: str) -> None:
     finally:
         os.unlink(tmp)
     print(f"  node --check OK : {label}")
+
+
+def strip_js_comments(code: str) -> str:
+    """Retire commentaires JS et lignes vides sans casser chaînes ni regex."""
+    out: list[str] = []
+    i = 0
+    n = len(code)
+    prev_sig = ""
+    prev_word = ""
+    regex_prev = set("=(:,[!&|?{};+~^-*%<>")
+    regex_words = {
+        "return", "case", "typeof", "void", "delete", "throw",
+        "in", "instanceof", "of", "new", "yield", "await", "else", "do",
+    }
+    while i < n:
+        ch = code[i]
+        # Chaînes / template literals
+        if ch in ('"', "'", "`"):
+            quote = ch
+            out.append(ch)
+            i += 1
+            while i < n:
+                c = code[i]
+                out.append(c)
+                if c == "\\" and i + 1 < n:
+                    out.append(code[i + 1])
+                    i += 2
+                    continue
+                i += 1
+                if c == quote:
+                    break
+            prev_sig = quote
+            prev_word = ""
+            continue
+        # Commentaire ligne //
+        if ch == "/" and i + 1 < n and code[i + 1] == "/":
+            i += 2
+            while i < n and code[i] != "\n":
+                i += 1
+            continue
+        # Commentaire bloc /* ... */
+        if ch == "/" and i + 1 < n and code[i + 1] == "*":
+            i += 2
+            while i + 1 < n and not (code[i] == "*" and code[i + 1] == "/"):
+                i += 1
+            i += 2
+            out.append(" ")
+            continue
+        # Littéral regex /.../
+        if ch == "/" and (not prev_sig or prev_sig in regex_prev or prev_word in regex_words):
+            out.append(ch)
+            i += 1
+            in_class = False
+            while i < n:
+                c = code[i]
+                out.append(c)
+                if c == "\\" and i + 1 < n:
+                    out.append(code[i + 1])
+                    i += 2
+                    continue
+                if c == "[":
+                    in_class = True
+                elif c == "]":
+                    in_class = False
+                elif c == "/" and not in_class:
+                    i += 1
+                    break
+                elif c == "\n":
+                    i += 1
+                    break
+                i += 1
+            prev_sig = "/"
+            prev_word = ""
+            continue
+        # Identifiant / mot-clé
+        if ch.isalpha() or ch in ("_", "$"):
+            j = i + 1
+            while j < n and (code[j].isalnum() or code[j] in ("_", "$")):
+                j += 1
+            word = code[i:j]
+            out.append(word)
+            prev_word = word
+            prev_sig = word[-1]
+            i = j
+            continue
+        out.append(ch)
+        if not ch.isspace():
+            prev_sig = ch
+            prev_word = ""
+        i += 1
+    lines = [ln.strip() for ln in "".join(out).split("\n")]
+    return "\n".join(ln for ln in lines if ln) + "\n"
+
+
+def strip_css_comments(css: str) -> str:
+    css = re.sub(r"/\*[\s\S]*?\*/", "", css)
+    lines = [ln.strip() for ln in css.split("\n")]
+    return "\n".join(ln for ln in lines if ln) + "\n"
 
 
 def require_replace(text: str, old: str, new: str, label: str) -> str:
@@ -116,6 +214,12 @@ def patch_aerotizen(src: Path, dst: Path) -> None:
     diag_stub = (SCRIPTS_DIR / "aerotizen-diag-stub.js").read_text(encoding="utf-8")
     check_js(diag_stub, "AeroTizen/js/launcher-diagnostics.js")
 
+    keep_fonts = {
+        "fonts/googlesans/googlesans-latin-5.woff2",
+        "fonts/googlesans/googlesans-latin-ext-4.woff2",
+        "fonts/googlesans/OFL.txt",
+    }
+
     old_links = """    <link rel="stylesheet" href="css/theme-classic.css" />
     <link rel="stylesheet" href="css/theme-glass.css" />
     <link rel="stylesheet" href="css/fonts.css" />
@@ -161,11 +265,22 @@ def patch_aerotizen(src: Path, dst: Path) -> None:
                 continue
             if name.startswith("assets/weather/") and name.endswith(".jpg"):
                 continue
+            if name.startswith("fonts/") and name not in keep_fonts:
+                continue
             data = zin.read(name)
 
             if name == "index.html":
                 html = require_replace(data.decode("utf-8"), old_links, lazy_links, "AeroTizen index.html")
                 data = html.encode("utf-8")
+
+            elif name == "css/fonts.css":
+                blocks = [
+                    "@font-face" + blk.strip()
+                    for blk in data.decode("utf-8").split("@font-face")
+                    if "googlesans-latin" in blk
+                ]
+                assert len(blocks) == 2, f"Attendu 2 blocs Google Sans latin, trouvé {len(blocks)}"
+                data = strip_css_comments("\n".join(blocks)).encode("utf-8")
 
             elif name == "css/theme-classic.css":
                 css = data.decode("utf-8")
@@ -196,10 +311,17 @@ def patch_aerotizen(src: Path, dst: Path) -> None:
                     "--continue-artwork-mark-shadow",
                 ):
                     css = re.sub(rf"({re.escape(tok)}\s*:\s*)[^;]+;", r"\1none;", css)
-                data = css.encode("utf-8")
+                data = strip_css_comments(css).encode("utf-8")
 
             elif name == "js/launcher-ui.css":
                 css = data.decode("utf-8")
+                # Backport PR #554 : ne plus hériter --home-offset sur toutes les cartes
+                css = require_replace(
+                    css,
+                    "transform:translate3d(0, var(--home-offset), 0);",
+                    "",
+                    "AeroTizen PR #554 css",
+                )
                 css = re.sub(r"transition\s*:[^;}]+;?", "", css)
                 css = re.sub(r"will-change\s*:[^;}]+;?", "", css)
                 css = re.sub(r"filter\s*:\s*blur\([^)]+\)[^;}]*;?", "", css)
@@ -207,7 +329,7 @@ def patch_aerotizen(src: Path, dst: Path) -> None:
                 css = css.replace("transform:translateY(-4px)scale(1.035)", "transform:none")
                 css = require_replace(css, ".-ZNFrG_home{", ".-ZNFrG_home{contain:layout style;", "AeroTizen home tile")
                 css = require_replace(css, ".-ZNFrG_choice{", ".-ZNFrG_choice{contain:layout style;", "AeroTizen choice tile")
-                data = css.encode("utf-8")
+                data = strip_css_comments(css).encode("utf-8")
 
             elif name == "js/launcher-diagnostics.js":
                 data = diag_stub.encode("utf-8")
@@ -215,10 +337,22 @@ def patch_aerotizen(src: Path, dst: Path) -> None:
             elif name == "js/launcher-ui.js":
                 js = data.decode("utf-8")
                 js = strip_aerotizen_locales(js)
+                # Backport PR #554 : poser transform directement sur .rows au lieu de --home-offset hérité
+                js = require_replace(
+                    js,
+                    'style:{"--home-offset":-c+`px`,"--apps-end-offset":o+`px`}',
+                    'style:y===`offset`?{transform:`translate3d(0,`+-c+`px,0)`}:void 0',
+                    "AeroTizen PR #554 rows transform",
+                )
+                js = require_replace(
+                    js,
+                    'controlKey:`back-to-top`,className:au.backToTop,',
+                    'controlKey:`back-to-top`,className:au.backToTop,style:{"--apps-end-offset":o+`px`},',
+                    "AeroTizen PR #554 back-to-top",
+                )
                 # Espacer le sondage HDMI matériel de 5 s à 60 s (rafraîchit toujours au retour)
                 js = require_replace(js, "jm=8e3,Mm=5e3,Nm=4", "jm=8e3,Mm=6e4,Nm=4", "AeroTizen HDMI poll")
                 # Mettre en cache RAM le mode Native Home (60 s) pour lancer les applis en 0 ms
-                # sans lecture flash asynchrone avant tizen.application.launch()
                 old_m = (
                     "m=t=>{let r=n==null?void 0:n.filesystem;if(!r){t(!1);return}"
                     "let i=u(()=>e.clearTimeout(o)),a=e=>i.finish(()=>t(e)),o=e.setTimeout(()=>a(!1),pf);"
@@ -235,14 +369,12 @@ def patch_aerotizen(src: Path, dst: Path) -> None:
                     "()=>a(!1),`UTF-8`)}catch(e){a(!1)}},()=>a(!1),`r`)}catch(e){a(!1)}}"
                 )
                 js = require_replace(js, old_m, new_m, "AeroTizen prepareAppLaunch cache")
-                # Éviter l'appel HTTP inutile vers 127.0.0.1:47790/home au retour si déjà en mode natif
                 js = require_replace(
                     js,
                     "!a&&n&&(t.homewatch.request?t.homewatch.request(of.home):f(of.home))",
                     "!a&&n&&__atNC!==!0&&(t.homewatch.request?t.homewatch.request(of.home):f(of.home))",
                     "AeroTizen skip native resume HTTP",
                 )
-                # Préchauffer le cache Native Home dès l'initialisation (non bloquant)
                 js = require_replace(
                     js,
                     "return{commands:{resume:p,suspendForExternal:_,prepareAppLaunch(",
@@ -251,6 +383,11 @@ def patch_aerotizen(src: Path, dst: Path) -> None:
                 )
                 check_js(js, "AeroTizen/js/launcher-ui.js")
                 data = js.encode("utf-8")
+
+            elif name.startswith("service/") and name.endswith(".js"):
+                cleaned = strip_js_comments(data.decode("utf-8"))
+                check_js(cleaned, f"AeroTizen/{name}")
+                data = cleaned.encode("utf-8")
 
             elif name == "config.xml":
                 ET.fromstring(data.decode("utf-8"))
@@ -290,7 +427,6 @@ def optimize_tizentube_userscript(us: str) -> str:
     ):
         us = require_replace(us, old, new, f"TizenTube default {old}")
 
-    # Couper les animations de listes/scroll directement dans le moteur Cobalt
     us = require_replace(
         us,
         "window.tectonicConfig.featureSwitches.enableCaptionsPersistence=!0}catch(e){}",
@@ -302,7 +438,6 @@ def optimize_tizentube_userscript(us: str) -> str:
         "TizenTube tectonicConfig",
     )
 
-    # Retirer le console.log dans la boucle chaude JSON.parse
     us = require_replace(
         us,
         "if(null!=e&&null!==(t=e.playbackContext)&&void 0!==t&&t.contentPlaybackContext&&console.log(e.playbackContext.contentPlaybackContext),",
@@ -310,7 +445,6 @@ def optimize_tizentube_userscript(us: str) -> str:
         "TizenTube JSON.parse console.log",
     )
 
-    # Filtrer les bannières promo d'accueil (header/masthead/carousel/promo) + suites au scroll
     old_filter = (
         "e.contents.tvBrowseRenderer.content.tvSurfaceContentRenderer.content.sectionListRenderer.contents="
         "e.contents.tvBrowseRenderer.content.tvSurfaceContentRenderer.content.sectionListRenderer.contents.filter(e=>!e.adSlotRenderer);"
@@ -345,7 +479,7 @@ def optimize_tizentube_userscript(us: str) -> str:
 
 def patch_tizentube(src: Path, dst: Path, userscript_path: Path | None, tv_ip: str | None) -> None:
     print(f"[TizenTube] {src.name} -> {dst.name}")
-    fast_index = (SCRIPTS_DIR / "tizentube-proxy.js").read_text(encoding="utf-8")
+    fast_index = strip_js_comments((SCRIPTS_DIR / "tizentube-proxy.js").read_text(encoding="utf-8"))
     check_js(fast_index, "TizenTube/service/dist/index.js")
     us = optimize_tizentube_userscript(load_userscript(userscript_path))
 
@@ -449,12 +583,25 @@ def patch_tizentube(src: Path, dst: Path, userscript_path: Path | None, tv_ip: s
         """body = body.replace('</body>', localUserScriptBuf ? '<script src="/__tt_userscript.js"></script></body>' : `<script src="https://cdn.jsdelivr.net/npm/@foxreis/tizentube/dist/userScript.js?ver=${Date.now()}"></script></body>`);""",
         "TizenTube legacy inject",
     )
-    check_js(legacy, "TizenTube/service/dist/legacy.js")
+    legacy_raw_before = len(legacy)
+    legacy_stripped = strip_js_comments(legacy)
+    # Ne garde la version sans commentaires que si node --check valide (sécurité absolue)
+    check_js(legacy_stripped, f"TizenTube/service/dist/legacy.js ({legacy_raw_before:,} -> {len(legacy_stripped):,} o)")
+    legacy = legacy_stripped
+
+    # Fichiers de dev jamais exécutés par Tizen (seul service/dist/* tourne)
+    unused_dev = {
+        "service/babel.config.json",
+        "service/build-service.js",
+        "service/index.js",
+        "service/package-lock.json",
+        "service/package.json",
+    }
 
     with zipfile.ZipFile(src, "r") as zin, zipfile.ZipFile(dst, "w", zipfile.ZIP_DEFLATED) as zout:
         for item in zin.infolist():
             name = item.filename
-            if name in ("signature1.xml", "author-signature.xml"):
+            if name in ("signature1.xml", "author-signature.xml") or name in unused_dev or name.startswith("service/utils/"):
                 continue
             data = zin.read(name)
             if name == "service/dist/index.js":
@@ -475,10 +622,14 @@ def patch_tizentube(src: Path, dst: Path, userscript_path: Path | None, tv_ip: s
 
 def patch_stremcompat(src: Path, dst: Path) -> None:
     print(f"[StremCompat] {src.name} -> {dst.name}")
+    saved_js = 0
     with zipfile.ZipFile(src, "r") as zin, zipfile.ZipFile(dst, "w", zipfile.ZIP_DEFLATED) as zout:
         for item in zin.infolist():
             name = item.filename
             if name in ("signature1.xml", "author-signature.xml"):
+                continue
+            # Garder uniquement fr.json côté serveur (l'anglais est intégré)
+            if name.startswith("service/lang/") and name != "service/lang/fr.json":
                 continue
             data = zin.read(name)
             if name == "config.xml":
@@ -497,11 +648,11 @@ def patch_stremcompat(src: Path, dst: Path) -> None:
                     "var IDLE_LIMIT_MS = 30000;",
                     "StremCompat IDLE_LIMIT_MS",
                 )
+                js = strip_js_comments(js)
                 check_js(js, "StremCompat/service/main.js")
                 data = js.encode("utf-8")
             elif name == "service/server/proxy.js":
                 px = data.decode("utf-8")
-                # Ajouter agents keepAlive + TCP_NODELAY sur les requêtes vidéo/seek
                 px = require_replace(
                     px,
                     "var MAX_HOPS = 6;",
@@ -526,8 +677,14 @@ def patch_stremcompat(src: Path, dst: Path) -> None:
                     "  try { if (transfer.res.socket) transfer.res.socket.setNoDelay(true); } catch (e) {}\n  transfer.res.writeHead(upstream.statusCode, headers);",
                     "StremCompat sendBytes setNoDelay",
                 )
+                px = strip_js_comments(px)
                 check_js(px, "StremCompat/service/server/proxy.js")
                 data = px.encode("utf-8")
+            elif name.startswith("service/") and name.endswith(".js"):
+                raw = data.decode("utf-8")
+                cleaned = strip_js_comments(raw)
+                saved_js += len(raw) - len(cleaned)
+                data = cleaned.encode("utf-8")
             elif name == "index.html":
                 h = data.decode("utf-8")
                 h = require_replace(
@@ -544,6 +701,7 @@ def patch_stremcompat(src: Path, dst: Path) -> None:
                 )
                 data = h.encode("utf-8")
             zout.writestr(item, data)
+    print(f"  StremCompat service/*.js commentaires retirés : -{saved_js:,} o")
     print(f"  OK : {src.stat().st_size:,} -> {dst.stat().st_size:,} o")
 
 
@@ -583,13 +741,55 @@ def patch_toolbox(src: Path, dst: Path) -> None:
     print(f"  OK : {src.stat().st_size:,} -> {dst.stat().st_size:,} o")
 
 
-def patch_twellie(src: Path, dst: Path) -> None:
-    print(f"[Twellie] {src.name} -> {dst.name}")
-    unused_langs = {"de", "es", "it", "nl", "pl", "pt-br", "ru", "sv", "tr", "uk"}
+def patch_homebrew(src: Path, dst: Path) -> None:
+    print(f"[Tizen Homebrew] {src.name} -> {dst.name}")
     with zipfile.ZipFile(src, "r") as zin, zipfile.ZipFile(dst, "w", zipfile.ZIP_DEFLATED) as zout:
         for item in zin.infolist():
             name = item.filename
             if name in ("signature1.xml", "author-signature.xml"):
+                continue
+            # Retirer la musique de fond WAV non compressée (1,62 Mo !)
+            if name == "ui/dist/theme.wav":
+                continue
+            data = zin.read(name)
+            if name == "config.xml":
+                cfg = data.decode("utf-8")
+                cfg = cfg.replace('on-boot="true"', 'on-boot="false"').replace('auto-restart="true"', 'auto-restart="false"')
+                cfg = cfg.replace('background-support="enable"', 'background-support="disable"')
+                ET.fromstring(cfg)
+                data = cfg.encode("utf-8")
+            elif name == "ui/dist/tv.html":
+                tv = data.decode("utf-8")
+                # Neutraliser l'initialisation WebAudio de theme.wav (évite une erreur 404 et le décodage PCM)
+                tv = require_replace(
+                    tv,
+                    "he=window.AudioContext||window.webkitAudioContext",
+                    "he=null",
+                    "Homebrew disable theme.wav AudioContext",
+                )
+                data = tv.encode("utf-8")
+            zout.writestr(item, data)
+    print(f"  OK : {src.stat().st_size:,} -> {dst.stat().st_size:,} o")
+
+
+def patch_twellie(src: Path, dst: Path) -> None:
+    print(f"[Twellie] {src.name} -> {dst.name}")
+    unused_langs = {"de", "es", "it", "nl", "pl", "pt-br", "ru", "sv", "tr", "uk"}
+    unused_icons = {
+        "assets/icon/apple-touch-icon.png",
+        "assets/icon/favicon-16.png",
+        "assets/icon/favicon-32.png",
+        "assets/icon/favicon.ico",
+        "assets/icon/icon_85_70.png",
+        "assets/icon/icon_95_78.png",
+        "assets/icon/icon_106_87.png",
+        "assets/icon/icon_115_95.png",
+    }
+    saved_js = 0
+    with zipfile.ZipFile(src, "r") as zin, zipfile.ZipFile(dst, "w", zipfile.ZIP_DEFLATED) as zout:
+        for item in zin.infolist():
+            name = item.filename
+            if name in ("signature1.xml", "author-signature.xml") or name in unused_icons:
                 continue
             if name.startswith("lang/") and name[5:-3] in unused_langs:
                 continue
@@ -598,7 +798,6 @@ def patch_twellie(src: Path, dst: Path) -> None:
                 html = data.decode("utf-8")
                 for lang in unused_langs:
                     html = html.replace(f'  <script src="lang/{lang}.js"></script>\n', "")
-                # Corriger le chargement en double de channel-page-scene.js en amont
                 dup = '  <script src="core/scenes/channel-scene.js"></script>\n  <script src="core/scenes/channel-page-scene.js"></script>\n'
                 html = require_replace(html, dup, '  <script src="core/scenes/channel-scene.js"></script>\n', "Twellie duplicate script")
                 data = html.encode("utf-8")
@@ -606,6 +805,7 @@ def patch_twellie(src: Path, dst: Path) -> None:
                 js = data.decode("utf-8")
                 js = require_replace(js, "language: 'en'", "language: 'fr'", "Twellie language")
                 js = require_replace(js, "pageSize: 30", "pageSize: 20", "Twellie pageSize")
+                js = strip_js_comments(js)
                 check_js(js, "Twellie/core/config.js")
                 data = js.encode("utf-8")
             elif name == "platform/player.js":
@@ -617,16 +817,23 @@ def patch_twellie(src: Path, dst: Path) -> None:
                     + "\n            av.setBufferingParam('PLAYER_BUFFER_FOR_RESUME', 'PLAYER_BUFFER_SIZE_IN_SECOND', 2);"
                 )
                 js = require_replace(js, old_buf, new_buf, "Twellie AVPlay buffer")
+                js = strip_js_comments(js)
                 check_js(js, "Twellie/platform/player.js")
                 data = js.encode("utf-8")
+            elif name.endswith(".js"):
+                raw = data.decode("utf-8")
+                cleaned = strip_js_comments(raw)
+                saved_js += len(raw) - len(cleaned)
+                data = cleaned.encode("utf-8")
             elif name == "ui/styles.css":
                 css = data.decode("utf-8")
                 css = re.sub(r"transition\s*:[^;}]+;?", "", css)
                 css = re.sub(r"box-shadow\s*:[^;}]+;?", "", css)
-                data = css.encode("utf-8")
+                data = strip_css_comments(css).encode("utf-8")
             elif name == "config.xml":
                 ET.fromstring(data.decode("utf-8"))
             zout.writestr(item, data)
+    print(f"  Twellie JS commentaires retirés : -{saved_js:,} o")
     print(f"  OK : {src.stat().st_size:,} -> {dst.stat().st_size:,} o")
 
 
@@ -646,6 +853,7 @@ def main() -> int:
         ("StremCompat-v4.9.3-Samsung.wgt", "StremCompat-v4.9.3-Samsung-opti.wgt", patch_stremcompat),
         ("Moonlight-v2.0.0-anime-remote.wgt", "Moonlight-v2.0.0-anime-remote-opti.wgt", patch_moonlight),
         ("tizen-toolbox-0ram.wgt", "tizen-toolbox-0ram-opti.wgt", patch_toolbox),
+        ("tizen-homebrew-0ram.wgt", "tizen-homebrew-0ram-opti.wgt", patch_homebrew),
         ("Twellie-twitch.wgt", "Twellie-twitch-opti.wgt", patch_twellie),
     ]
 
