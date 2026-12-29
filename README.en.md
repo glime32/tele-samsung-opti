@@ -20,6 +20,8 @@ TV-side system settings that speed up every menu (disabling **HbbTV** on terrest
 
 ## Build and install
 
+**Download:** [latest release](https://github.com/glime32/tele-samsung-opti/releases/latest), ready to use.
+
 Place the upstream `.wgt` files in `sources/` (or pass `--source`), then run:
 
 ```sh

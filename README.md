@@ -20,6 +20,8 @@ Les réglages côté télé qui soulagent tous les menus (coupure de **HbbTV** s
 
 ## Construire et installer
 
+**Télécharger :** [dernière version](https://github.com/glime32/tele-samsung-opti/releases/latest), prêt à servir.
+
 Placer les paquets `.wgt` d'origine dans `sources/` (ou passer `--source`), puis lancer :
 
 ```sh
